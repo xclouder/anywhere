@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anywhere · 语音控制台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f6;color:#163635;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1060px;margin:auto;padding:0 24px 56px}header,.row,form,.item{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header,.row,.item{justify-content:space-between}header{padding:22px 0;border-bottom:1px solid #d8e0df}
+.brand{font-size:21px;font-weight:720;display:flex;align-items:center;gap:10px;letter-spacing:-.6px}
+svg{background:#007568;border-radius:11px;padding:7px;width:38px;height:38px}
+h1{font-size:28px;margin:30px 0 4px}h2{font-size:18px;margin:0 0 12px}p,small{color:#56706f;margin:0 0 18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+section,dialog{background:white;border:1px solid #dbe4e3;padding:22px;border-radius:16px;min-width:0;margin:0 0 18px}
+input,button{font:inherit;padding:10px 14px;border-radius:9px;max-width:100%}
+input{border:1px solid #c9d6d4;min-width:0;flex:1}button{border:0;cursor:pointer;background:#007568;color:white;font-weight:600}
+button:hover{filter:brightness(.92)}.light{background:#e2eeec;color:#155c54}.del{background:white;color:#ac4141;padding:5px}
+.item{margin-top:16px;padding-top:14px;border-top:1px solid #edf1f1;overflow-wrap:anywhere}
+.item div{flex:1;min-width:0}small{display:block;margin:0}#login{max-width:464px;margin:12vh auto;padding:32px}
+#login h1{margin-top:0}#login input,#login button,#apps input:first-child{flex-basis:100%}
+table{border-collapse:collapse;width:100%;text-align:left}td,th{padding:12px;border-bottom:1px solid #edf1f1;white-space:nowrap}
+th{font-weight:500;color:#56706f;background:#f6f9f8}input[type=checkbox]{accent-color:#007568;width:20px;height:20px;cursor:pointer}
+.scroll{overflow:auto}#error{color:#a43732;white-space:pre-wrap}#error:empty{display:none}
+dialog{margin:auto;width:min(440px,94vw)}dialog::backdrop{background:#102a2a66}code{display:block;padding:14px;background:#f4f6f6;word-break:break-all;margin-bottom:20px}
+.sent{color:#007568}.failed{color:#b44030}.pending{color:#996300}
+@media(max-width:760px){.grid{grid-template-columns:1fr;gap:0}main{padding:0 14px}section{padding:16px}h1{font-size:24px}}
+</style>
+<main>
+<header><div class="brand"><svg viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-16v20m5-15v10m4-7v4" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round"/></svg>Anywhere</div>
+<div id="tools" hidden><button class="light" id="refresh">刷新</button> <button class="light" id="logout">退出</button></div></header>
+<p id="error" role="alert"></p>
+<section id="login"><h1>语音控制台</h1><p>管理录音设备，指定哪些应用可以收到转写文本。</p>
+<form id="signin"><input required type="password" placeholder="管理密钥 ADMIN_TOKEN" autocomplete="current-password"><button>进入控制台</button></form></section>
+<div id="panel" hidden>
+<h1>设备与应用</h1><p id="summary"></p>
+<div class="grid">
+<section><h2>音源</h2><form id="sources"><input required maxlength="64" name="name" placeholder="设备名称，如书房麦克风"><button>添加音源</button></form><div id="sourceList"></div></section>
+<section><h2>接收应用</h2><form id="apps"><input required maxlength="64" name="name" placeholder="应用名称，如语音笔记"><input required type="url" name="url" placeholder="https://example.com/webhook"><button>注册应用</button></form><div id="appList"></div></section>
+</div>
+<section><h2>转发授权</h2><p>勾选后，新录音的转写文本会发送到对应应用。取消勾选会同时删除待发任务。</p><div id="matrix" class="scroll"></div></section>
+<section><div class="row"><h2>最近投递</h2><small>近 24 小时 · 最多 30 条</small></div><div class="scroll" id="events"></div></section>
+</div>
+<dialog><h2 id="keyTitle"></h2><p>密钥仅显示一次，请立即保存至对应的设备或应用。</p><code></code><button id="saved">已保存，关闭</button></dialog>
+</main>
+<script>
+const $ = s => document.querySelector(s)
+let token = ''
+async function api(path,method='GET',data){
+  const res=await fetch('/api/'+path,{method,cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data)})
+  const result=await res.json()
+  if(!res.ok) throw Error(typeof result.detail==='string'?result.detail:'请检查输入内容')
+  return result
+}
+function run(fn){
+  $('#error').textContent=''
+  fn().catch(e=>{$('#error').textContent=e.message;window.scrollTo(0,0)})
+}
+function node(tag,value){
+  const el=document.createElement(tag)
+  el.textContent=value??''
+  return el
+}
+function list(kind,items,container){
+  container.replaceChildren()
+  for(const item of items){
+    const row=node('div'), info=node('div'), del=node('button','删除')
+    row.className='item'
+    del.className='del'
+    info.append(node('b',item.name),node('small',item.url||item.id))
+    del.onclick=()=>run(async()=>{
+      if(!confirm('删除「'+item.name+'」及相关授权和投递记录？'))return
+      await api(kind+'/'+item.id,'DELETE')
+      await refresh()
+    })
+    row.append(info,del)
+    container.append(row)
+  }
+}
+function table(container,headers,rows,empty){
+  const t=node('table')
+  for(const [i,values] of [headers,...rows].entries()){
+    const tr=t.insertRow()
+    for(const value of values){
+      const cell=node(i?'td':'th')
+      cell.append(value)
+      tr.append(cell)
+    }
+  }
+  container.replaceChildren(rows.length?t:node('small',empty))
+}
+async function refresh(){
+  const {apps,sources,grants,deliveries,max_ms,allow_local}=await api('state')
+  $('#login').hidden=true
+  $('#panel').hidden=$('#tools').hidden=false
+  $('#summary').textContent='单段最长 '+max_ms/1000+' 秒 · '+(allow_local?'已允许 HTTP 和内网回调，仅用于可信网络':'仅允许公网 HTTPS 回调')
+  list('sources',sources,$('#sourceList'))
+  list('apps',apps,$('#appList'))
+  const label=item=>item.name+' · '+item.id.slice(0,6)
+  const matrix=sources.map(s=>[label(s),...apps.map(a=>{
+    const box=node('input')
+    box.type='checkbox'
+    box.setAttribute('aria-label',label(s)+' → '+label(a))
+    box.checked=grants.some(g=>g.app_id===a.id&&g.source_id===s.id)
+    box.onchange=()=>run(async()=>{
+      box.disabled=true
+      try{await api('grants','PUT',{source_id:s.id,app_id:a.id,allowed:box.checked})}
+      catch(e){box.checked=!box.checked;throw e}
+      finally{box.disabled=false}
+      await refresh()
+    })
+    return box
+  })])
+  table($('#matrix'),['音源 / 应用',...apps.map(label)],apps.length?matrix:[],'先添加音源和接收应用，再配置授权。')
+  const names=new Map([...sources,...apps].map(i=>[i.id,label(i)]))
+  table($('#events'),['时间','音源','应用','尝试次数','状态'],deliveries.map(d=>{
+    const status=node('b',({pending:'待投递',sent:'已送达',failed:'失败'})[d.status])
+    status.className=d.status
+    return [new Date(d.created*1000).toLocaleString(),names.get(d.source_id),names.get(d.app_id),String(d.attempts),status]
+  }),'暂无投递记录')
+}
+$('#signin').onsubmit=e=>{
+  e.preventDefault()
+  token=$('#signin input').value.trim()
+  $('#signin').reset()
+  run(refresh)
+}
+$('#refresh').onclick=()=>run(refresh)
+$('#logout').onclick=()=>location.reload()
+for(const kind of ['sources','apps']){
+  const form=$('#'+kind)
+  form.onsubmit=e=>{
+    e.preventDefault()
+    run(async()=>{
+      const result=await api(kind,'POST',Object.fromEntries(new FormData(form)))
+      form.reset()
+      $('#keyTitle').textContent=result.token?'音源令牌':'应用签名密钥'
+      $('code').textContent=result.token||result.secret
+      $('dialog').showModal()
+      await refresh()
+    })
+  }
+}
+$('#saved').onclick=()=>$('dialog').close()
+$('dialog').onclose=()=>{$('code').textContent=''}
+</script>
+</html>
